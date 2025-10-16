@@ -1,8 +1,12 @@
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using OmniSharp.Extensions.Embedded.MediatR;
 using OmniSharp.Extensions.LanguageServer.Protocol.Models;
 using OmniSharp.Extensions.LanguageServer.Server;
 using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace MSBuildProjectTools.LanguageServer.CustomProtocol
 {
@@ -54,6 +58,66 @@ namespace MSBuildProjectTools.LanguageServer.CustomProtocol
                 IsBusy = false,
                 Message = message
             });
+        }
+
+        private interface ITypedRequestHelper<TResponse>
+        {
+            Task<TResponse> SendRequest(ILanguageServer router, string method, IRequest<TResponse> request);
+        }
+
+        private class TypedRequestHelper<TRequest, TResponse> : ITypedRequestHelper<TResponse>
+            where TRequest : IRequest<TResponse>
+        {
+            public static readonly TypedRequestHelper<TRequest, TResponse> Instance = new();
+            public Task<TResponse> SendRequest(ILanguageServer router, string method, IRequest<TResponse> request)
+            {
+                return router.SendRequest<TRequest, TResponse>(method, (TRequest)request);
+            }
+        }
+
+        private static class TypedRequestHelperCache<TResponse>
+        {
+            private static readonly ConcurrentDictionary<Type, ITypedRequestHelper<TResponse>> Helpers =
+                new();
+            public static ITypedRequestHelper<TResponse> GetHelperForRequestType(Type requestType)
+            {
+                return Helpers.GetOrAdd(requestType, key =>
+                {
+                    var helperType = typeof(TypedRequestHelper<,>).MakeGenericType(key, typeof(TResponse));
+                    var instanceField = helperType.GetField("Instance");
+                    return (ITypedRequestHelper<TResponse>)instanceField.GetValue(null);
+                });
+            }
+        }
+
+        /// <summary>
+        ///     Send request message to the language client using request object itself as message parameters.
+        /// </summary>
+        /// <typeparam name="TResponse">
+        ///     Type of the response this request message returns.
+        /// </typeparam>
+        /// <param name="router">
+        ///     The language server used to route messages to the client.
+        /// </param>
+        /// <param name="method">
+        ///     The method name of the request message.
+        /// </param>
+        /// <param name="request">
+        ///     The request object used for message typing and parameters.
+        /// </param>
+        /// <returns>
+        ///     An awaitable task which returns the response of the request message.
+        /// </returns>
+        public static Task<TResponse> SendTypedRequest<TResponse>(this ILanguageServer router, string method, IRequest<TResponse> request)
+        {
+            if (router == null)
+                throw new ArgumentNullException(nameof(router));
+
+            if (request == null)
+                return router.SendRequest<TResponse>(method);
+
+            var requestHelper = TypedRequestHelperCache<TResponse>.GetHelperForRequestType(request.GetType());
+            return requestHelper.SendRequest(router, method, request);
         }
 
         /// <summary>
