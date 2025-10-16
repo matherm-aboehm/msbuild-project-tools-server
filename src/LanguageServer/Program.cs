@@ -2,6 +2,7 @@ using Autofac;
 using NuGet.Credentials;
 using Serilog;
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -32,6 +33,9 @@ namespace MSBuildProjectTools.LanguageServer
 
             EnsureMSBuildEnvironment();
 
+            if (!Debugger.IsAttached)
+                Debugger.Launch();
+
             try
             {
                 // Ensure the initial MSBuild discovery process has a logger to work with.
@@ -52,12 +56,15 @@ namespace MSBuildProjectTools.LanguageServer
                 {
                     // Force initialization of logging.
                     ILogger log = container.Resolve<ILogger>().ForContext(typeof(Program));
+                    terminator.Log = log.ForContext<Terminator>();
 
                     log.Debug("Creating language server...");
 
-                    var server = container.Resolve<LSP.Server.LanguageServer>();
+                    var serverInitTask = container.Resolve<Task<LSP.Server.LanguageServer>>();
 
                     log.Debug("Waiting for client to initialize language server...");
+
+                    var server = await serverInitTask;
 
                     log.Debug("Language server initialized by client.");
 
