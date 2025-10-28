@@ -1,0 +1,17 @@
+{
+    "yaml.schemas": {
+        "https://raw.githubusercontent.com/microsoft/azure-pipelines-vscode/master/service-schema.json": "file:///d%3A/Development/github/tintoy/msbuild-project-tools-vscode/azure-pipelines-template.yml"
+    },
+    "csharp.preview.improvedLaunchExperience": true,
+    "csharp.debug.justMyCode": false,
+    "csharp.debug.suppressJITOptimizations": true,
+    "csharp.debug.symbolOptions.searchMicrosoftSymbolServer": true,
+    "csharp.debug.symbolOptions.searchNuGetOrgSymbolServer": true,
+    "csharp.debug.symbolOptions.cachePath": "D:\\Symbols",
+    "csharp.debug.logging.threadExit": true,
+    "csharp.debug.requireExactSource": false,
+    "csharp.debug.enableStepFiltering": false,
+    "csharp.debug.sourceFileMap": {
+        "C:\\Dev\\xunit\\xunit" : "D:\\OpenSource\\xunit"
+    }
+}
