@@ -18,6 +18,8 @@ namespace MSBuildProjectTools.LanguageServer
 
     using LanguageServer = OmniSharp.Extensions.LanguageServer.Server.LanguageServer;
     using Microsoft.Extensions.Logging;
+    using Serilog.Extensions.Logging;
+    using System.Reactive.Linq;
 
     /// <summary>
     ///     Registration logic for language server components.
@@ -60,13 +62,14 @@ namespace MSBuildProjectTools.LanguageServer
                     return new LanguageServerOptions()
                         .WithInput(Console.OpenStandardInput())
                         .WithOutput(Console.OpenStandardOutput())
-                        .ConfigureLogging(logging => logging.AddSerilog())
+                        // Don't use ILoggingBuilder.AddSerilog() extension, if logging should be enabled
+                        // for the very first dependencies
+                        .ConfigureLogging(logging => logging.Services.AddSingleton<ILoggerProvider, SerilogLoggerProvider>(
+                                sp => new SerilogLoggerProvider(sp.GetService<Serilog.ILogger>(), false)))
                         // New LSP C# implementation uses its own DI container, so configure it here with
                         // the same registrations from Autofac.
                         .WithServices(services =>
                         {
-                            
-
                             // Can't directly resolve some component instances here when registering
                             // services for the other DI container, as it would result in an endless dependency loop, e.g.:
                             // ILanguageServer -> Task<ILanguageServer> -> LanguageServerOptions -> CompletionHandler -> ILanguageServer -> ...
@@ -77,7 +80,7 @@ namespace MSBuildProjectTools.LanguageServer
                             // instance already exists in the service provider as singleton instance and doesn't
                             // need to be resolved from Autofac.
                             services.AddSingleton(_ => currentScope.Resolve<Configuration>());
-                            services.AddSingleton(sp => currentScope.Resolve<ILogger>(sp.ToAutofacParameter()));
+                            services.AddSingleton(sp => currentScope.Resolve<Serilog.ILogger>(sp.ToAutofacParameter()));
                             services.AddTransient(sp => currentScope.Resolve<IPublishDiagnostics>(sp.ToAutofacParameter()));
                             services.AddSingleton(sp => currentScope.Resolve<Documents.Workspace>(sp.ToAutofacParameter()));
 
@@ -118,6 +121,10 @@ namespace MSBuildProjectTools.LanguageServer
                             // Register all handlers. Now possible inside OnInitialize since v0.11.1 of OmniSharp LSP libs.
                             languageServer.AddHandlers(currentScope.Resolve<IEnumerable<Handler>>().ToArray());
 
+                            return Task.CompletedTask;
+                        })
+                        .OnStarted(initalizeResult =>
+                        {
                             return Task.CompletedTask;
                         });
                 })
