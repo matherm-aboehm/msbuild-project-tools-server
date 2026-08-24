@@ -1,10 +1,14 @@
 using OmniSharp.Extensions.JsonRpc;
 using OmniSharp.Extensions.LanguageServer.Protocol;
 using OmniSharp.Extensions.LanguageServer.Protocol.Client.Capabilities;
+using OmniSharp.Extensions.LanguageServer.Protocol.Models;
 using OmniSharp.Extensions.LanguageServer.Protocol.Server;
+using OmniSharp.Extensions.LanguageServer.Protocol.Workspace;
 using OmniSharp.Extensions.LanguageServer.Server;
+using Newtonsoft.Json.Linq;
 using Serilog;
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 
 namespace MSBuildProjectTools.LanguageServer.Handlers
@@ -61,13 +65,26 @@ namespace MSBuildProjectTools.LanguageServer.Handlers
         /// <returns>
         ///     A <see cref="Task"/> representing the operation.
         /// </returns>
-        Task OnDidChangeConfiguration(DidChangeConfigurationObjectParams parameters, CancellationToken cancellationToken)
+        async Task OnDidChangeConfiguration(DidChangeConfigurationObjectParams parameters, CancellationToken cancellationToken)
         {
-            Configuration.UpdateFrom(parameters);
+            if (parameters.Settings == null || parameters.Settings.Type == JTokenType.Null)
+            {
+                Log.Information("The 'workspace/didChangeConfiguration' notification received null settings, manually requesting configuration with 'workspace/configuration' now.");
+                var response = await Server.Workspace.RequestConfiguration(
+                    new ConfigurationParams
+                    {
+                        Items = new(new ConfigurationItem
+                        {
+                            Section = Configuration.SectionName
+                        })
+                    }, cancellationToken);
+                if (response.FirstOrDefault() is JObject json)
+                    Configuration.UpdateFrom(json);
+            }
+            else
+                Configuration.UpdateFrom(parameters);
 
             ConfigurationChanged?.Invoke(this, EventArgs.Empty);
-
-            return Task.CompletedTask;
         }
 
         /// <summary>
