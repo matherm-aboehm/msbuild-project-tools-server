@@ -2,6 +2,7 @@ using Autofac;
 using NuGet.Credentials;
 using Serilog;
 using System;
+// using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -31,6 +32,9 @@ namespace MSBuildProjectTools.LanguageServer
             );
 
             EnsureMSBuildEnvironment();
+
+            // if (!Debugger.IsAttached)
+            //     Debugger.Launch();
 
             try
             {
