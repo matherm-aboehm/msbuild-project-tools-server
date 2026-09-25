@@ -17,6 +17,8 @@ using Xunit.Abstractions;
 
 namespace MSBuildProjectTools.LanguageServer.IntegrationTests
 {
+    using System.Diagnostics;
+    using System.Text;
     using CustomProtocol;
     using Utilities;
 
@@ -46,8 +48,40 @@ namespace MSBuildProjectTools.LanguageServer.IntegrationTests
 
             </Solution>
             """;
+        const string CsprojFileTestNugetContent =
+            """
+            <Project Sdk="Microsoft.NET.Sdk" DefaultTargets="Build">
+                <PropertyGroup>
+                    <OutputType>WinExe</OutputType>
+                    <TargetFrameworks>net480;net6.0-windows</TargetFrameworks>
+                    <ProjectTypeGuids>{60dc8134-eba5-43b8-bcc9-bb4bc16c2548};{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}</ProjectTypeGuids>
+                    <UseWPF>true</UseWPF>
+                    <UseWindowsForms>true</UseWindowsForms>
+                    <NET6_0_OR_GREATER Condition="'$(TargetFramework)' != ''">$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net6.0'))</NET6_0_OR_GREATER>
+                    <NET7_0_OR_GREATER Condition="'$(TargetFramework)' != ''">$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net7.0'))</NET7_0_OR_GREATER>
+                </PropertyGroup>  
+                <PropertyGroup Condition="'$(NET6_0_OR_GREATER)' == 'true'">
+                    <RuntimeIdentifier>win7-x86</RuntimeIdentifier> <!-- If Win7, build x86 executable -->
+                    <RuntimeIdentifier Condition="'$(NET7_0_OR_GREATER)' == 'true'">win-x64</RuntimeIdentifier> <!-- else  -->
+                    <PublishSingleFile>true</PublishSingleFile>
+                    <SelfContained Condition="'$(Configuration)' != Debug">$(PublishSingleFile)</SelfContained>
+                    <EnableCompressionInSingleFile>$(PublishSelfContained)</EnableCompressionInSingleFile>
+                    <PublishTrimmed>$('$(UseWPF)' != 'true' AND '$(UseWindowsForms)' != 'true')</PublishTrimmed>
+                    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+                </PropertyGroup>
+                <ItemGroup>
+                    <PackageReference Include="GitVersion.MsBuild" Version="6.8.2">
+                      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+                      <PrivateAssets>all</PrivateAssets>
+                    </PackageReference>
+                </ItemGroup>
+                <Target Name="Build">
+                    <Message Importance="High" Text="[MSBuild]::IsTargetFrameworkCompatible is working!" Condition="$(NET7_0_OR_GREATER)" />
+                </Target>
+            </Project>
+            """;
 
-        private readonly LanguageServerFixture _fixture = new(false);
+        private LanguageServerFixture _fixture = new(false);
         private readonly TempDirectory _workspaceRoot = new();
 
         public async Task InitializeAsync()
@@ -647,5 +681,129 @@ namespace MSBuildProjectTools.LanguageServer.IntegrationTests
             Assert.False(lastBusyRaised.IsBusy);
             Assert.Equal(expectedNotBusyMsg, lastBusyRaised.Message);
         }
+
+        [Fact]
+        public async Task MSBuildLoadsNuGetFrameworksAssembly()
+        {
+            await OpenDocumentFile("Test.csproj", CsprojFileTestNugetContent, "Project loaded.");
+
+            await _fixture.StopAsync();
+            _fixture = new(false);
+
+            var (exitCode, stdout) = InvokeDotNetHost("restore --force", _workspaceRoot, Log);
+
+            Assert.Equal(0, exitCode);
+
+            var loggerProvider = new SerilogLoggerProvider(
+                Log.ForContext(GetType())
+            );
+            await _fixture.StartAsync(_workspaceRoot, loggerProvider);
+
+            await OpenDocumentFile("Test.csproj", CsprojFileTestNugetContent, "Project loaded.");
+        }
+
+        static (int ExitCode, TextReader StdOut) InvokeDotNetHost(string commandLineArguments, string baseDirectory, Serilog.ILogger logger, bool enableHostTracing = false)
+        {
+            if (logger == null)
+                throw new ArgumentNullException(nameof(logger));
+
+            var dotnetHostProcess = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
+                    WorkingDirectory = baseDirectory,
+                    Arguments = commandLineArguments,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    Environment =
+                    {
+                        ["COREHOST_TRACE"] = enableHostTracing ? "1" : "0",
+                    }
+                },
+                EnableRaisingEvents = true
+            };
+
+            using (dotnetHostProcess)
+            {
+                // For logging purposes.
+                string command = $"{dotnetHostProcess.StartInfo.FileName} {dotnetHostProcess.StartInfo.Arguments}";
+
+                // Buffer the output locally (otherwise, the process may hang if it fills up its STDOUT / STDERR buffer).
+                var stdOutBuffer = new StringBuilder();
+                dotnetHostProcess.OutputDataReceived += (sender, args) =>
+                {
+                    lock (stdOutBuffer)
+                    {
+                        stdOutBuffer.AppendLine(args.Data);
+                    }
+                };
+                var stdErrBuffer = new StringBuilder();
+                dotnetHostProcess.ErrorDataReceived += (sender, args) =>
+                {
+                    lock (stdErrBuffer)
+                    {
+                        stdErrBuffer.AppendLine(args.Data);
+                    }
+                };
+
+                logger.Debug("Launching {Command}...", command);
+
+                dotnetHostProcess.Start();
+
+                logger.Debug("Launched {Command}. Waiting for process {TargetProcessId} to terminate...", command, dotnetHostProcess.Id);
+
+                // Asynchronously start reading from STDOUT / STDERR.
+                dotnetHostProcess.BeginOutputReadLine();
+                dotnetHostProcess.BeginErrorReadLine();
+
+                bool exited = dotnetHostProcess.WaitForExit(milliseconds: 5000);
+                if (!exited)
+                {
+                    logger.Error("Timed out after waiting 5 seconds for {Command} to exit.", command);
+
+                    throw new TimeoutException($"Timed out after waiting 5 seconds for '{command}' to exit.");
+                }
+
+                // Ensure redirected STDOUT and STDERROR have been flushed (tintoy/msbuild-project-tools-vscode#105).
+                logger.Debug("Waiting for redirected STDOUT/STDERR streams to complete for process {TargetProcessId}...", dotnetHostProcess.Id);
+                dotnetHostProcess.WaitForExit();
+
+                var hostExitCode = dotnetHostProcess.ExitCode;
+
+                logger.Debug("{Command} terminated with exit code 0x{ExitCode:x}.", command, hostExitCode);
+
+                string stdOut;
+                lock (stdOutBuffer)
+                {
+                    stdOut = stdOutBuffer.ToString();
+                }
+                string stdErr;
+                lock (stdErrBuffer)
+                {
+                    stdErr = stdErrBuffer.ToString();
+                }
+
+                if (hostExitCode != 0 || logger.IsEnabled(Serilog.Events.LogEventLevel.Verbose))
+                {
+                    if (!string.IsNullOrWhiteSpace(stdOut))
+                        logger.Debug("{Command} returned the following text on STDOUT:\n\n{DotNetOutput:l}", command, stdOut);
+                    else
+                        logger.Debug("{Command} returned no output on STDOUT.", command);
+
+                    if (!string.IsNullOrWhiteSpace(stdErr))
+                        logger.Debug("{Command} returned the following text on STDERR:\n\n{DotNetOutput:l}", command, stdErr);
+                    else
+                        logger.Debug("{Command} returned no output on STDERR.", command);
+                }
+
+                return (
+                    ExitCode: hostExitCode,
+                    StdOut: new StringReader(stdOut)
+                );
+            }
+        }
+
     }
 }

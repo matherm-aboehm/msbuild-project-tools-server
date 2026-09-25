@@ -30,6 +30,9 @@ namespace MSBuildProjectTools.LanguageServer
                 new SynchronizationContext()
             );
 
+            if (!System.Diagnostics.Debugger.IsAttached)
+                System.Diagnostics.Debugger.Launch();
+
             EnsureMSBuildEnvironment();
 
             try
@@ -43,6 +46,10 @@ namespace MSBuildProjectTools.LanguageServer
                 {
                     MSBuildHelper.DiscoverMSBuildEngine(logger: msbuildDiscoveryLogger);
                 }
+
+                var nugetAssembly = System.Reflection.Assembly.Load("NuGet.Frameworks");
+                if (nugetAssembly != null)
+                    msbuildDiscoveryLogger.Debug($"NuGet.Frameworks was loaded with version {nugetAssembly.GetName().Version}");
 
                 ConfigureNuGetCredentialProviders();
 
@@ -80,6 +87,9 @@ namespace MSBuildProjectTools.LanguageServer
                     log.Debug("Server has shut down. Preparing to terminate server process...");
 
                     log.Debug("Server process is ready to terminate.");
+
+                    if (nugetAssembly != null)
+                        msbuildDiscoveryLogger.Debug($"NuGet.Frameworks was loaded with version {nugetAssembly.GetName().Version}");
 
                     return 0;
                 }
